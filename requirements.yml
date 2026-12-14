@@ -1,8 +1,8 @@
 ---
 # Install with: ansible-galaxy install -r requirements.yml
 collections:
-  # For the community.general.incus connection plugin, and needed by
-  # robertdebock.openssh.
+  # The community.general.incus connection, for the Incus platform, and
+  # needed by robertdebock.openssh.
   - name: community.general
     version: "14.0.1"
   # Needed by robertdebock.users, for authorized_key.
@@ -10,29 +10,19 @@ collections:
     version: "2.2.2"
 
 roles:
-  # Installs Python and sudo on the node, so Ansible modules can run.
+  # Python 3 and sudo on any distribution family, and the node's facts.
   - name: robertdebock.bootstrap
     version: "7.3.1"
-  # Sets the hostname.
-  - name: robertdebock.hostname
-    version: "3.3.0"
-  # Makes Foomuuri installable on the RHEL family. Not used on Debian.
-  - name: robertdebock.epel
-    version: "4.3.1"
-# Installs packages from a list.
-#
-# Not required currently
-#
-#  - name: robertdebock.software
-#    version: "2.2.0"
-  # The root password, and the initial user with its hash, key and sudo group.
+  # The initial user, with its password hash, key and sudo group.
   - name: robertdebock.users
     version: "6.2.1"
-  # The Foomuuri firewall. No release yet, so pinned to a commit.
+  # Key-only SSH, no root login.
+  - name: robertdebock.openssh
+    version: "5.1.0"
+  # The firewall on the SSH platform: SSH from ssh_sources only. uc-controller
+  # calls the same role at onboarding and replaces the same 10-base fragment.
+  # No release yet, so pinned to a commit.
   - name: steelcj.foomuuri
     src: https://github.com/steelcj/ansible-role-foomuuri.git
     scm: git
     version: b62b02b5ee0c7dbf2bf2721aad46cf52ce60ebe3
-  # Key-only SSH, no root login, on ssh_port.
-  - name: robertdebock.openssh
-    version: "5.1.0"

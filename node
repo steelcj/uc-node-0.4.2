@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# node: give uc-controller a safe Ansible channel to a node, and write its
+# inventory entry. Writing the entry is the handover.
+#
+#   node incus <name> [image]
+#   node ssh   <name> <address> [first-contact-user]
+#
+# Environment:
+#   UC_INVENTORY      client inventory directory (required)
+#   UC_SSH_SOURCES    addresses or networks allowed to reach SSH, separated by
+#                     spaces or commas, e.g. 192.168.1.0/24 (required for ssh)
+#   UC_INITIAL_USER   initial user (default: initial)
+#   UC_PUBKEY         controller public key (default: ~/.ssh/uc_controller.pub)
+#   UC_PASSWORD_HASH  file with the initial user's sudo password hash
+#                     (default: ~/.secrets/uc/initial.hash)
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+export ANSIBLE_CONFIG=$here/ansible.cfg
+
+usage() {
+  sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+  exit 2
+}
+
+inv=${UC_INVENTORY:-}
+[[ -n $inv ]] || usage
+[[ -d $inv ]] || { echo "UC_INVENTORY is not a directory: $inv" >&2; exit 1; }
+inv=$(cd "$inv" && pwd)
+user=${UC_INITIAL_USER:-initial}
+pubkey=${UC_PUBKEY:-$HOME/.ssh/uc_controller.pub}
+hashfile=${UC_PASSWORD_HASH:-$HOME/.secrets/uc/initial.hash}
+mkdir -p "$inv/nodes" "$inv/known_hosts.d"
+
+incus_node() {
+  local name=$1 image=${2:-images:debian/13}
+  incus info "$name" >/dev/null 2>&1 || incus launch "$image" "$name"
+  until incus exec "$name" -- true 2>/dev/null; do sleep 2; done
+  # Before systemd is up this can fail to reach the bus; the wait is best effort.
+  incus exec "$name" -- systemctl is-system-running --wait >/dev/null 2>&1 || true
+  incus exec "$name" -- sh -c \
+    'command -v python3 >/dev/null || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -yqq python3 >/dev/null; }'
+
+  cat >"$inv/nodes/$name.yml" <<EOF
+# Written by uc-node. The Incus API is the channel: no network, key, sshd or
+# firewall needed.
+all:
+  hosts:
+    $name:
+      ansible_connection: community.general.incus
+      ansible_host: $name
+      ansible_user: root
+      ansible_python_interpreter: /usr/bin/python3
+EOF
+}
+
+ssh_node() {
+  local name=$1 addr=$2 first=${3:-root}
+  local kh="$inv/known_hosts.d/$name"
+  local pin="-o HostKeyAlias=$name -o UserKnownHostsFile=$kh -o StrictHostKeyChecking=yes"
+  local key=${pubkey%.pub}
+  local sources=() s
+
+  [[ -r $pubkey && -r $key ]] || { echo "need $pubkey and $key" >&2; exit 1; }
+  [[ -r $hashfile ]] || { echo "need $hashfile" >&2; exit 1; }
+  for r in robertdebock.bootstrap robertdebock.users steelcj.foomuuri robertdebock.openssh; do
+    [[ -d $HOME/.ansible/roles/$r ]] || {
+      echo "$r is missing from ~/.ansible/roles: run ansible-galaxy install -r requirements.yml in $here" >&2
+      exit 1
+    }
+  done
+  read -ra sources <<<"${UC_SSH_SOURCES//,/ }"
+  ((${#sources[@]})) || { echo "set UC_SSH_SOURCES, e.g. 192.168.1.0/24" >&2; exit 1; }
+  local json='['
+  for s in "${sources[@]}"; do json+="\"$s\","; done
+  json="${json%,}]"
+
+  # Pin the host key once, against the fingerprint shown at the node's console.
+  if [[ ! -s $kh ]]; then
+    ssh-keyscan -t ed25519 "$addr" 2>/dev/null | sed "s/^[^ ]*/$name/" >"$kh.new"
+    [[ -s $kh.new ]] || { rm -f "$kh.new"; echo "no ed25519 host key from $addr" >&2; exit 1; }
+    ssh-keygen -lf "$kh.new"
+    read -rp "Does this match the fingerprint at the node's console? [y/N] " ok
+    [[ $ok == [yY] ]] || { rm -f "$kh.new"; echo "not pinned, nothing changed" >&2; exit 1; }
+    mv "$kh.new" "$kh"
+  fi
+
+  # A rerun: root is refused once uc-node has run, so connect as the initial
+  # user with the controller's key, and ask for its sudo password.
+  local login=()
+  # shellcheck disable=SC2086  # $pin is a list of options
+  if ssh $pin -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes \
+      -i "$key" "$user@$addr" true 2>/dev/null; then
+    echo "$user can already log in: rerunning as $user"
+    first=$user
+    login=(--private-key "$key")
+  fi
+
+  local ask=()
+  [[ $first == root ]] || ask=(--ask-become-pass)
+  ansible-playbook -i "$addr," -u "$first" "${login[@]}" "${ask[@]}" \
+    --ssh-common-args "$pin${login:+ -o IdentitiesOnly=yes}" \
+    -e "initial_username=$user" \
+    -e "ssh_public_key_file=$pubkey" \
+    -e "password_hash_file=$hashfile" \
+    -e "private_key_file=$key" \
+    -e "node_address=$addr" \
+    -e "first_contact_user=$first" \
+    -e "{\"pin_args\": \"$pin\", \"ssh_sources\": $json}" \
+    "$here/ssh.yml"
+
+  cat >"$inv/nodes/$name.yml" <<EOF
+# Written by uc-node. The controller supplies ansible_become_password from its
+# secrets; it is never stored here. The node's firewall lets SSH in from:
+# ${sources[*]}
+all:
+  hosts:
+    $name:
+      ansible_connection: ssh
+      ansible_host: $addr
+      ansible_user: $user
+      ansible_ssh_private_key_file: $key
+      ansible_ssh_common_args: "$pin -o IdentitiesOnly=yes"
+      ansible_become: true
+      ansible_python_interpreter: /usr/bin/python3
+EOF
+
+  # Root must be refused now, whatever key the operator's agent offers.
+  # shellcheck disable=SC2086  # $pin is a list of options
+  if ssh $pin -o BatchMode=yes -o ConnectTimeout=10 "root@$addr" true 2>/dev/null; then
+    echo "root can still log in to $addr" >&2
+    exit 1
+  fi
+}
+
+case ${1:-} in
+  incus) (($# >= 2)) || usage; incus_node "${@:2}"; name=$2 ;;
+  ssh)   (($# >= 3)) || usage; ssh_node "${@:2}"; name=$2 ;;
+  *)     usage ;;
+esac
+
+# The handover check: the controller's own way in works. Without become,
+# because the sudo password is the controller's secret, not uc-node's.
+ansible -i "$inv/nodes/$name.yml" "$name" -e ansible_become=false -m ansible.builtin.ping
+echo "handed over: $inv/nodes/$name.yml"

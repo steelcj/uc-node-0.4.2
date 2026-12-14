@@ -1,0 +1,141 @@
+---
+# ssh.yml: the minimum a node needs before uc-controller may configure it over SSH.
+#
+# Run by ./node ssh. Connects as root for first contact, and leaves behind:
+# Python 3 and sudo, the initial user with the controller's key and a sudo
+# password, a firewall that lets SSH in from ssh_sources only, and an sshd
+# that accepts keys only and refuses root. The roles are the ones uc-node 0.3
+# uses, with the same settings.
+#
+# Variables, all passed by ./node:
+#   initial_username, ssh_public_key_file, password_hash_file,
+#   private_key_file, pin_args (the host key pinning options for ssh),
+#   node_address (the address the controller connects to),
+#   ssh_sources (addresses or networks allowed to reach SSH, never empty),
+#   first_contact_user (root, or the initial user on a rerun)
+
+- name: Python 3 and sudo
+  hosts: all
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: /usr/bin/python3
+    # On a rerun ./node connects as the initial user, which needs sudo to
+    # install packages. As root, it does not.
+    bootstrap_become: "{{ first_contact_user != 'root' }}"
+
+  pre_tasks:
+    - name: ssh_sources is set, so the firewall never opens SSH to everyone
+      ansible.builtin.assert:
+        that: ssh_sources | default([]) | length > 0
+        fail_msg: ssh_sources is empty; steelcj.foomuuri would accept SSH from any address
+      delegate_to: localhost
+
+  # On a node without Python, its "Test connection" shows red and the role
+  # recovers (rescued=1).
+  roles:
+    - role: robertdebock.bootstrap
+
+- name: Give uc-controller a safe SSH channel
+  hosts: all
+  gather_facts: true
+  become: true
+  vars:
+    ansible_python_interpreter: /usr/bin/python3
+
+    # robertdebock.users: the initial user only, in the sudo group, with the
+    # controller's key as its only key.
+    users:
+      - name: "{{ initial_username }}"
+        password: "{{ lookup('ansible.builtin.file', password_hash_file) }}"
+        groups:
+          - "{{ 'wheel' if ansible_facts['os_family'] == 'RedHat' else 'sudo' }}"
+        authorized_keys:
+          - "{{ lookup('ansible.builtin.file', ssh_public_key_file) }}"
+        exclusive_keys: true
+
+    # A new connection as the initial user, with the controller's key, the
+    # way uc-controller will connect. It runs on localhost, where ansible_host
+    # means localhost, so the node's address is passed in as node_address.
+    initial_login: >-
+      ssh -o BatchMode=yes -o ConnectTimeout=10 {{ pin_args }}
+      -o IdentitiesOnly=yes -o ControlPath=none -i {{ private_key_file }}
+      {{ initial_username }}@{{ node_address }} true
+
+  roles:
+    - role: robertdebock.users
+
+  tasks:
+    - name: The initial user can log in with the controller's key
+      ansible.builtin.command: "{{ initial_login }}"
+      delegate_to: localhost
+      become: false
+      changed_when: false
+
+    # A node that started from a cloud image may have cloud-init. Ansible
+    # configures the node from here on, so cloud-init's work ends at first
+    # contact. Turning it off also avoids its systemd ordering cycle with
+    # Foomuuri on Debian 13.
+    - name: Look for cloud-init
+      ansible.builtin.stat:
+        path: /usr/bin/cloud-init
+      register: cloud_init
+
+    - name: Turn cloud-init off after first contact
+      ansible.builtin.copy:
+        dest: /etc/cloud/cloud-init.disabled
+        content: "# Written by uc-node: Ansible configures this node, not cloud-init.\n"
+        mode: "0644"
+      when: cloud_init.stat.exists
+
+    - name: Firewall that lets SSH in from ssh_sources only
+      block:
+        # 10-base is the fragment uc-controller's onboarding replaces, under
+        # the same name, so nothing of uc-node's firewall is left behind.
+        - name: Apply steelcj.foomuuri's 10-base
+          ansible.builtin.include_role:
+            name: steelcj.foomuuri
+          vars:
+            foomuuri_ssh_sources: "{{ ssh_sources }}"
+
+        # Foomuuri loads the new rules in a handler. Run it now, so the
+        # login below goes through the firewall as it will be.
+        - name: Load the firewall's rules now
+          ansible.builtin.meta: flush_handlers
+
+        - name: The controller still gets in, through the firewall
+          ansible.builtin.command: "{{ initial_login }}"
+          delegate_to: localhost
+          become: false
+          changed_when: false
+      rescue:
+        # This runs over the connection Ansible already has open, which the
+        # firewall keeps as established.
+        - name: Take the firewall down, so the node is reachable as before
+          ansible.builtin.shell: |
+            rm -f /etc/foomuuri/10-base.conf
+            systemctl stop foomuuri foomuuri-boot 2>/dev/null || true
+          changed_when: true
+
+        - name: Stop
+          ansible.builtin.fail:
+            msg: >-
+              "{{ ansible_failed_task.name }}" failed, so the firewall was taken
+              down: {{ ansible_failed_result.msg | default('see above') }}.
+              If the login through the firewall failed, check that ssh_sources
+              ({{ ssh_sources | join(', ') }}) holds the address the node sees
+              the controller connect from.
+
+    - name: Keys only, no root login
+      ansible.builtin.include_role:
+        name: robertdebock.openssh
+      vars:
+        openssh_port: 22
+        openssh_permit_root_login: "no"
+        openssh_password_authentication: "no"
+        openssh_challenge_response_authentication: "no"
+        # As in uc-node 0.3: robertdebock.openssh 5.1.0 needs a command here.
+        openssh_authorized_keys_command: /usr/bin/true
+        # robertdebock.openssh 5.1.0 falls back to sshd for releases it does
+        # not list, such as Linux Mint 22.3. On the Debian family the unit is
+        # ssh.service.
+        openssh_service: "{{ 'ssh' if ansible_facts['os_family'] == 'Debian' else 'sshd' }}"

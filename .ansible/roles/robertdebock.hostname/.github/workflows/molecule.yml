@@ -1,0 +1,99 @@
+---
+#
+# Ansible managed
+#
+
+name: Ansible Molecule
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+  schedule:
+    - cron: '15 8 8 * *'
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: checkout
+        uses: actions/checkout@v5
+      - name: ansible-lint
+        uses: ansible/ansible-lint@v25.9.2
+
+  molecule:
+    needs:
+      - lint
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        distro:
+          - image: "alpine"
+            tag: "latest"
+          - image: "enterpriselinux"
+            tag: "latest"
+          - image: "debian"
+            tag: "latest"
+          - image: "debian"
+            tag: "bookworm"
+          - image: "fedora"
+            tag: "latest"
+          - image: "ubuntu"
+            tag: "latest"
+          - image: "ubuntu"
+            tag: "jammy"
+    steps:
+      - name: checkout
+        uses: actions/checkout@v5
+        with:
+          path: ansible-role-hostname
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Configure Docker for systemd
+        run: |
+          sudo mkdir -p /etc/docker
+          echo '{
+            "features": {
+              "buildkit": true
+            },
+            "exec-opts": ["native.cgroupdriver=systemd"]
+          }' | sudo tee /etc/docker/daemon.json
+          sudo systemctl restart docker || true
+
+      # The host's AppArmor profile for `unix_chkpwd` also applies to the
+      # containers and blocks `sudo` ("PAM account management error").
+      - name: Disable the AppArmor profile for unix_chkpwd
+        run: |
+          sudo ln -sf /etc/apparmor.d/unix-chkpwd /etc/apparmor.d/disable/
+          sudo apparmor_parser -R /etc/apparmor.d/unix-chkpwd || true
+
+      - name: Install Docker
+        uses: docker/setup-buildx-action@v4
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip3 install ansible molecule molecule-plugins[docker] docker
+          # ansible-core 2.22 is needed to manage Python 3.15 (Fedora 45).
+          pip3 install --upgrade "ansible-core>=2.22"
+
+      - name: Test with molecule
+        run: |
+          cd ansible-role-hostname
+          molecule test
+        env:
+          PY_COLORS: 1
+          ANSIBLE_FORCE_COLOR: 1
+          ANSIBLE_ROLES_PATH: ~/.ansible/roles:${GITHUB_WORKSPACE}/ansible-role-hostname
+          image: ${{ matrix.distro.image }}
+          tag: ${{ matrix.distro.tag }}
