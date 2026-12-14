@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
 To be released as 0.4.0, a rewrite. uc-node now does one thing: it gives uc-controller a safe channel to a node that already exists, an Incus instance or an SSH host, and writes the inventory entry that names it. Writing the entry is the handover. The hostname, users beyond the initial one, hardening and verification move to uc-controller. 0.4.0 cannot read 0.3.1's node definitions, batches or candidates, and has no upgrade path from them. Nodes that 0.3.1 built and uc-controller admitted are unaffected, because uc-controller reaches them the same way.
 
 ### Added
