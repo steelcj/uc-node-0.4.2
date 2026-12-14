@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-14
+
 To be released as 0.4.1. A cleanup of what 0.4.0 shipped by mistake: the rewrite removed `.gitignore` along with 0.3.1's files, so files it had kept out of the repository were committed and went into the 0.4.0 archive. The code is unchanged.
 
 ### Fixed
