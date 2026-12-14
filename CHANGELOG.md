@@ -6,6 +6,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+To be released as 0.4.0, a rewrite. uc-node now does one thing: it gives uc-controller a safe channel to a node that already exists, an Incus instance or an SSH host, and writes the inventory entry that names it. Writing the entry is the handover. The hostname, users beyond the initial one, hardening and verification move to uc-controller. 0.4.0 cannot read 0.3.1's node definitions, batches or candidates, and has no upgrade path from them. Nodes that 0.3.1 built and uc-controller admitted are unaffected, because uc-controller reaches them the same way.
+
+### Added
+
+- `node`, one script for both platforms: `node incus <name> [image]` and `node ssh <name> <address> [first-contact-user]`. It is configured through `UC_INVENTORY`, `UC_SSH_SOURCES`, `UC_INITIAL_USER`, `UC_PUBKEY` and `UC_PASSWORD_HASH`, and checks the client inventory, the controller's key pair, the password hash and the roles before it touches a node.
+- `ssh.yml`, the SSH platform in one playbook. It calls robertdebock.bootstrap for Python 3 and sudo, robertdebock.users for the initial user, steelcj.foomuuri for the firewall and robertdebock.openssh for key-only SSH with root refused, with the settings 0.3.1 used.
+- One inventory entry per node, `<client inventory>/nodes/<name>.yml`, a complete inventory that uc-controller reads with `-i <client inventory>/nodes/`. The entry names the Python interpreter and never holds the sudo password, which is uc-controller's secret, given as `ansible_become_password`.
+- Host key pinning on the SSH platform: the node's ED25519 key is compared once with the fingerprint at the node's console, and saved under the node's name in `<client inventory>/known_hosts.d/`. Every later connection uses strict host key checking against it.
+- The handover check: `node` ends with `ansible -m ping` through the entry it wrote, without become, and on the SSH platform checks that root is refused.
+- On the SSH platform, a login as the initial user with the controller's key before the firewall goes up, and a new login through the firewall once its rules are loaded. If the login through the firewall fails, the firewall is taken down and the run stops, so a failed step never leaves the node unreachable.
+- Reruns on the SSH platform: once the initial user can log in with the controller's key, `node` connects as that user and asks for its sudo password, since root is refused after the first run.
+- `ansible.cfg`, which `node` uses from any directory, with `roles_path` set to `~/.ansible/roles`, where `ansible-galaxy install -r requirements.yml` puts the roles.
+
+### Changed
+
+- The firewall on the SSH platform is the same steelcj.foomuuri `10-base` fragment, accepting SSH from `UC_SSH_SOURCES` only. `node` and `ssh.yml` refuse an empty list, which the role would read as any address.
+- cloud-init, where a node has it, is turned off after first contact, because Ansible configures the node from then on. This also avoids its systemd ordering cycle with Foomuuri on Debian 13, without a reboot or a boot check.
+- The Incus platform launches the instance, waits for it, installs Python 3 if it is missing, and writes an entry with the `community.general.incus` connection. The Incus API is the channel, so the instance gets no SSH, key or firewall.
+- The initial user's sudo password hash is one file, `~/.secrets/uc/initial.hash` by default, from `mkpasswd -m yescrypt`, in place of build batches.
+- The README describes the interface a node must provide and a run from start to finish on flow, from first setup to both nodes checked from uc-controller.
+
+### Removed
+
+- `build.yml`, `platforms/`, `tasks/`, `templates/` and `inventory/`: the build, the platform plays and their configuration.
+- `scripts/build`, `scripts/new-node` and `scripts/new-batch`, node definitions in `intake/`, and build batches.
+- The confirmation, `/var/lib/raw-node/confirmation.yml`, and its check with uc-controller's `check_raw_confirmation.py`. uc-controller measures the node itself.
+- Candidates in `<client inventory>/candidates/`, the ownership marker `/etc/uc-raw-node/owner`, and the rejection log with `plugins/callback/uc_reject.py`.
+- `plugins/lookup/uc_secret.py`.
+- The hostname and fully qualified domain name, the reboot and the check for a systemd ordering cycle after it, which belong to uc-controller.
+- robertdebock.hostname and robertdebock.epel.
+- `tests/`, which tested the removed scripts, plugins and plays.
+- The guides 0 to 4 and Add a New Platform, which describe 0.3.1.
+
 ## [0.3.1] - 2026-12-01
 
 ### Changed
