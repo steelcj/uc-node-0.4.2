@@ -6,9 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+To be released as 0.4.1. A cleanup of what 0.4.0 shipped by mistake: the rewrite removed `.gitignore` along with 0.3.1's files, so files it had kept out of the repository were committed and went into the 0.4.0 archive. The code is unchanged.
+
+### Fixed
+
+- `.gitignore` is back, as it was in 0.3.1, keeping out `.ansible/`, `dist/`, `__pycache__/`, `.ruff_cache/`, `*.retry` and `resume.txt`.
+- The release archive holds uc-node's own files again. 0.4.0's archive also held the community.general collection that `ansible-galaxy` had installed in `.ansible/`, the archives of earlier releases in `dist/`, compiled Python files from 0.3.1's plugins and tests, and `resume.txt`.
+
+### Removed
+
+- From the repository, not from disk: `.ansible/`, `dist/`, `resume.txt`, and the `__pycache__/` folders left in `plugins/` and `tests/`.
+- The session records in `en/docs/sessions/`, which describe how 0.3 was built. They remain in the history and in the 0.3.1 release.
+
 ## [0.4.0] - 2026-12-14
 
-To be released as 0.4.0, a rewrite. uc-node now does one thing: it gives uc-controller a safe channel to a node that already exists, an Incus instance or an SSH host, and writes the inventory entry that names it. Writing the entry is the handover. The hostname, users beyond the initial one, hardening and verification move to uc-controller. 0.4.0 cannot read 0.3.1's node definitions, batches or candidates, and has no upgrade path from them. Nodes that 0.3.1 built and uc-controller admitted are unaffected, because uc-controller reaches them the same way.
+A rewrite. uc-node now does one thing: it gives uc-controller a safe channel to a node that already exists, an Incus instance or an SSH host, and writes the inventory entry that names it. Writing the entry is the handover. The hostname, users beyond the initial one, hardening and verification move to uc-controller. 0.4.0 cannot read 0.3.1's node definitions, batches or candidates, and has no upgrade path from them. Nodes that 0.3.1 built and uc-controller admitted are unaffected, because uc-controller reaches them the same way.
 
 ### Added
 
